@@ -22,6 +22,9 @@ Private, self-hosted metasearch in one Rust binary. It queries several search en
 | Mojeek | `!mjk` | general |
 | Hacker News (Algolia) | `!hn` | news |
 | Stack Overflow | `!so` | it |
+| Reddit | `!r` | news |
+| GitHub repositories | `!gh` | it |
+| npm registry | `!npm` | it |
 
 ## Quick start
 
@@ -78,8 +81,9 @@ JSON response:
 
 ## Limitations
 
-- Five built-in engines; no image proxy, limiter, answerers or plugin system.
+- Eight built-in engines; no image proxy, limiter, answerers or plugin system.
 - Scraping-based engines may break or require CAPTCHA; enable/disable engines in config.
+- Reddit, GitHub and npm use public JSON APIs without authentication. GitHub allows 10 unauthenticated search requests per minute, and Reddit may return HTTP 403 or 429; rate limits and HTTP errors are reported as per-engine warnings instead of failing the whole search.
 
 ## Development
 

@@ -13,8 +13,18 @@ max_results = 20
 # User-Agent sent to upstream engines.
 user_agent = "MetaHarbor/1.0.0 (self-hosted metasearch)"
 
-# Enabled engines: wikipedia, duckduckgo, mojeek, hackernews, stackoverflow.
-engines = ["wikipedia", "duckduckgo", "mojeek", "hackernews", "stackoverflow"]
+# Enabled engines: wikipedia, duckduckgo, mojeek, hackernews, stackoverflow,
+# reddit, github, npm.
+engines = [
+    "wikipedia",
+    "duckduckgo",
+    "mojeek",
+    "hackernews",
+    "stackoverflow",
+    "reddit",
+    "github",
+    "npm",
+]
 
 # Optional HTTP(S) proxy for upstream requests.
 # proxy = "http://127.0.0.1:3128"
