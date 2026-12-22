@@ -1,6 +1,17 @@
 # MetaHarbor
 
+[![CI](https://github.com/juzorei/MetaHarbor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/juzorei/MetaHarbor/actions/workflows/ci.yml)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
+
 Private, self-hosted metasearch in one Rust binary. It queries several search engines in parallel, strips tracking parameters, deduplicates and ranks results, and serves an HTML interface and JSON API.
+
+## Why MetaHarbor
+
+- No accounts, cookies, ads or third-party analytics.
+- Server-rendered HTML with inline CSS and inline SVG; no JavaScript in the UI.
+- JSON API for scripts and RAG pipelines.
+- Engine failures and timeouts become warnings instead of failing the whole search.
 
 ## Engines
 
@@ -12,15 +23,29 @@ Private, self-hosted metasearch in one Rust binary. It queries several search en
 | Hacker News (Algolia) | `!hn` | news |
 | Stack Overflow | `!so` | it |
 
-## Build and run
+## Quick start
 
 ```bash
+git clone https://github.com/juzorei/MetaHarbor.git
+cd MetaHarbor
 cargo build --release
+
 cp config.example.toml config.toml
 ./target/release/metaharbor serve --config config.toml
 ```
 
-Open http://127.0.0.1:8080. Configuration can also be supplied through `METAHARBOR_*` environment variables.
+Open <http://127.0.0.1:8080>. Configuration can also be supplied through `METAHARBOR_*` environment variables.
+
+## Configuration
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `listen` | `127.0.0.1:8080` | Bind address |
+| `timeout_ms` | `5000` | Per-engine timeout |
+| `max_results` | `20` | Maximum results returned |
+| `user_agent` | `MetaHarbor/...` | User-Agent sent upstream |
+| `engines` | all | Enabled engines |
+| `proxy` | unset | Optional HTTP(S) proxy |
 
 ## HTTP interface
 
@@ -32,19 +57,38 @@ Open http://127.0.0.1:8080. Configuration can also be supplied through `METAHARB
 | GET | `/health` | Health and enabled engines |
 | GET | `/opensearch.xml` | OpenSearch descriptor |
 
-JSON response: `{"query", "category", "results": [{"title", "url", "snippet", "engines", "score"}], "warnings"}`.
+JSON response:
 
-## Notes
+```json
+{
+  "query": "rust async",
+  "category": "all",
+  "results": [
+    {"title": "...", "url": "...", "snippet": "...", "engines": ["wikipedia"], "score": 11.0}
+  ],
+  "warnings": []
+}
+```
 
-- Server-rendered HTML, inline CSS, no JavaScript or external CDN.
-- Engine failures and timeouts are returned in `warnings` without failing the request.
-- Public search engines may change markup or require CAPTCHA; engines can be enabled or disabled in config.
+## Ranking and URL handling
+
+- Results are normalized: fragments, `utm_*`, click ids, default ports and trailing slashes are removed.
+- Results are deduplicated by canonical URL.
+- Score combines the number of distinct engines and their positions; ties are resolved by best position and URL.
 
 ## Limitations
 
 - Five built-in engines; no image proxy, limiter, answerers or plugin system.
-- Scraping-based engines need occasional maintenance.
+- Scraping-based engines may break or require CAPTCHA; enable/disable engines in config.
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --all-targets --locked
+```
 
 ## License
 
-AGPL-3.0-only. See `LICENSE`.
+AGPL-3.0-only. See [`LICENSE`](LICENSE).
