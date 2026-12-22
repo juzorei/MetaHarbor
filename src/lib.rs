@@ -1,6 +1,6 @@
 //! MetaHarbor — a private, self-hosted metasearch service.
 //!
-//! Copyright (C) 2026 MetaHarbor contributors.
+//! Copyright (C) 2026 juzorei.
 //! Licensed under the GNU Affero General Public License v3.0 or later.
 
 pub mod config;
