@@ -9,12 +9,13 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// Engines implemented by this build. Order matches the default config.
-pub const BUILTIN_ENGINES: [&str; 5] = [
+pub const BUILTIN_ENGINES: [&str; 6] = [
     "wikipedia",
     "duckduckgo",
     "mojeek",
     "hackernews",
     "stackoverflow",
+    "reddit",
 ];
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
