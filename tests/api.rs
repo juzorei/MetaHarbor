@@ -152,7 +152,7 @@ async fn health_reports_ok_and_enabled_engines() {
 }
 
 #[tokio::test]
-async fn default_config_exposes_all_eight_engines_through_health_and_ui() {
+async fn default_config_exposes_all_nine_engines_through_health_and_ui() {
     let app = build_router(AppState::from_config(Config::default()).unwrap());
 
     let (status, _, body) = send(&app, "/health").await;
@@ -170,14 +170,17 @@ async fn default_config_exposes_all_eight_engines_through_health_and_ui() {
                 "stackoverflow",
                 "reddit",
                 "github",
-                "npm"
+                "npm",
+                "arxiv"
             ]
         })
     );
 
     let (status, _, html) = send(&app, "/").await;
     assert_eq!(status, StatusCode::OK);
-    for needle in ["!r", "reddit", "!gh", "github", "!npm", "npm"] {
+    for needle in [
+        "!r", "reddit", "!gh", "github", "!npm", "npm", "!arxiv", "arxiv",
+    ] {
         assert!(html.contains(needle), "missing '{needle}' in home page");
     }
 }
