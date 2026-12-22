@@ -1,0 +1,20 @@
+# MetaHarbor configuration (TOML).
+# All fields are optional; values shown below are the defaults.
+
+# Socket address to bind. Use "0.0.0.0:8080" inside a container.
+listen = "127.0.0.1:8080"
+
+# Per-engine timeout in milliseconds (1..=120000).
+timeout_ms = 5000
+
+# Maximum number of results returned to a client (1..=100).
+max_results = 20
+
+# User-Agent sent to upstream engines.
+user_agent = "MetaHarbor/1.0.0 (self-hosted metasearch)"
+
+# Enabled engines: wikipedia, duckduckgo, mojeek, hackernews, stackoverflow.
+engines = ["wikipedia", "duckduckgo", "mojeek", "hackernews", "stackoverflow"]
+
+# Optional HTTP(S) proxy for upstream requests.
+# proxy = "http://127.0.0.1:3128"

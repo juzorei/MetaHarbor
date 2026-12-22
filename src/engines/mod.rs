@@ -1,0 +1,354 @@
+//! Search engine abstraction, built-in engines and the engine registry.
+
+mod duckduckgo;
+mod hackernews;
+mod mojeek;
+mod stackoverflow;
+mod wikipedia;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use async_trait::async_trait;
+use reqwest::{Client, RequestBuilder, Response};
+use scraper::{ElementRef, Html, Node};
+
+use crate::config::Config;
+
+pub use crate::models::{Category, SearchResult};
+pub use duckduckgo::{parse_duckduckgo_html, DuckDuckGoEngine};
+pub use hackernews::{parse_hackernews_json, HackerNewsEngine};
+pub use mojeek::{parse_mojeek_html, MojeekEngine};
+pub use stackoverflow::{parse_stackoverflow_json, StackOverflowEngine};
+pub use wikipedia::{parse_wikipedia_json, WikipediaEngine};
+
+/// Limits and budget passed to every engine invocation.
+#[derive(Debug, Clone)]
+pub struct EngineOptions {
+    /// Per-engine timeout. Engines apply it to HTTP requests, while the
+    /// orchestrator additionally enforces it around the whole `search` future.
+    pub timeout: Duration,
+    /// Maximum number of results an engine should return.
+    pub max_results: usize,
+}
+
+impl EngineOptions {
+    pub fn new(timeout: Duration, max_results: usize) -> Self {
+        Self {
+            timeout,
+            max_results,
+        }
+    }
+}
+
+/// A source of search results.
+#[async_trait]
+pub trait SearchEngine: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn bang(&self) -> &'static str;
+    fn category(&self) -> Category;
+    async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>>;
+}
+
+/// Holds the enabled engines for the lifetime of the server.
+#[derive(Clone)]
+pub struct EngineRegistry {
+    engines: Vec<Arc<dyn SearchEngine>>,
+}
+
+impl EngineRegistry {
+    /// Creates a registry from an explicit list of engines.
+    pub fn new(engines: Vec<Arc<dyn SearchEngine>>) -> Self {
+        Self { engines }
+    }
+
+    /// Builds the enabled built-in engines from configuration.
+    pub fn from_config(config: &Config) -> Result<Self> {
+        config.validate()?;
+        let client = build_http_client(config)?;
+        let mut seen = HashSet::new();
+        let mut engines: Vec<Arc<dyn SearchEngine>> = Vec::new();
+
+        for name in &config.engines {
+            if !seen.insert(name.as_str()) {
+                continue;
+            }
+            let engine: Arc<dyn SearchEngine> = match name.as_str() {
+                "wikipedia" => Arc::new(WikipediaEngine::new(client.clone())),
+                "duckduckgo" => Arc::new(DuckDuckGoEngine::new(client.clone())),
+                "mojeek" => Arc::new(MojeekEngine::new(client.clone())),
+                "hackernews" => Arc::new(HackerNewsEngine::new(client.clone())),
+                "stackoverflow" => Arc::new(StackOverflowEngine::new(client.clone())),
+                other => bail!("unknown engine '{other}'"),
+            };
+            engines.push(engine);
+        }
+
+        Ok(Self { engines })
+    }
+
+    /// Enabled engines in configured order.
+    pub fn engines(&self) -> &[Arc<dyn SearchEngine>] {
+        &self.engines
+    }
+
+    /// Consumes the registry and returns the engine list.
+    pub fn into_engines(self) -> Vec<Arc<dyn SearchEngine>> {
+        self.engines
+    }
+
+    /// Engine names in configured order.
+    pub fn names(&self) -> Vec<&'static str> {
+        self.engines.iter().map(|engine| engine.name()).collect()
+    }
+
+    /// Finds an enabled engine by bang, case-insensitively.
+    pub fn find_by_bang(&self, bang: &str) -> Option<Arc<dyn SearchEngine>> {
+        self.engines
+            .iter()
+            .find(|engine| engine.bang().eq_ignore_ascii_case(bang))
+            .cloned()
+    }
+
+    /// Finds an enabled engine by name, case-insensitively.
+    pub fn find_by_name(&self, name: &str) -> Option<Arc<dyn SearchEngine>> {
+        self.engines
+            .iter()
+            .find(|engine| engine.name().eq_ignore_ascii_case(name))
+            .cloned()
+    }
+}
+
+fn build_http_client(config: &Config) -> Result<Client> {
+    let mut builder = Client::builder()
+        .user_agent(config.user_agent.clone())
+        .connect_timeout(Duration::from_millis(config.timeout_ms))
+        .redirect(reqwest::redirect::Policy::limited(5));
+
+    if let Some(proxy) = config.proxy.as_deref() {
+        let proxy =
+            reqwest::Proxy::all(proxy).with_context(|| format!("invalid proxy URL '{proxy}'"))?;
+        builder = builder.proxy(proxy);
+    }
+
+    builder.build().context("failed to build HTTP client")
+}
+
+/// Sends a request with the engine timeout and turns non-2xx statuses into
+/// errors without exposing response bodies.
+pub(crate) async fn send_request(
+    request: RequestBuilder,
+    opts: &EngineOptions,
+) -> Result<Response> {
+    let response = request
+        .timeout(opts.timeout)
+        .send()
+        .await
+        .context("request failed")?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("server returned HTTP {status}");
+    }
+    Ok(response)
+}
+
+/// Collapses all runs of whitespace into single spaces and trims the result.
+pub(crate) fn normalize_text(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Converts an HTML fragment to plain text.
+///
+/// Inline markup stays glued to neighbouring text (`<b>foo</b>.` becomes
+/// `foo.`), while block boundaries and `<br>` introduce spaces. Entities are
+/// decoded by the HTML parser and whitespace is normalized.
+pub(crate) fn html_to_text(input: &str) -> String {
+    let fragment = Html::parse_fragment(input);
+    let mut out = String::new();
+    collect_element_text(fragment.root_element(), &mut out);
+    normalize_text(&out)
+}
+
+fn collect_element_text(element: ElementRef<'_>, out: &mut String) {
+    for child in element.children() {
+        match child.value() {
+            Node::Text(text) => out.push_str(text),
+            Node::Element(_) => {
+                if let Some(child_element) = ElementRef::wrap(child) {
+                    let block = is_block_element(child_element.value().name());
+                    if block && needs_space(out) {
+                        out.push(' ');
+                    }
+                    collect_element_text(child_element, out);
+                    if block && needs_space(out) {
+                        out.push(' ');
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn needs_space(out: &str) -> bool {
+    !out.is_empty() && !out.chars().last().is_some_and(char::is_whitespace)
+}
+
+fn is_block_element(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "br"
+            | "dd"
+            | "div"
+            | "dl"
+            | "dt"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "table"
+            | "td"
+            | "th"
+            | "tr"
+            | "ul"
+    )
+}
+
+/// Builds a normalized [`SearchResult`], rejecting empty titles and non-HTTP
+/// URLs.
+pub(crate) fn build_result(
+    engine: &str,
+    category: Category,
+    title: &str,
+    url: &str,
+    snippet: &str,
+) -> Option<SearchResult> {
+    let url = url.trim();
+    if !crate::models::is_http_url(url) {
+        return None;
+    }
+    let title = normalize_text(title);
+    if title.is_empty() {
+        return None;
+    }
+    Some(SearchResult {
+        title,
+        url: url.to_string(),
+        snippet: normalize_text(snippet),
+        engine: engine.to_string(),
+        category,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_to_text_keeps_inline_text_together_and_decodes_entities() {
+        let text = html_to_text(
+            "<p>Hello <b>world</b>, it&#39;s <code>Rust</code> &amp; friends.</p><p>Next<br>line</p>",
+        );
+        assert_eq!(text, "Hello world, it's Rust & friends. Next line");
+    }
+
+    #[test]
+    fn html_to_text_collapses_whitespace() {
+        assert_eq!(html_to_text("  a \n\t b&nbsp;&nbsp;c  "), "a b c");
+        assert_eq!(html_to_text(""), "");
+    }
+
+    #[test]
+    fn build_result_rejects_bad_inputs() {
+        assert!(build_result(
+            "x",
+            Category::General,
+            " ",
+            "https://example.com",
+            "snippet"
+        )
+        .is_none());
+        assert!(build_result(
+            "x",
+            Category::General,
+            "Title",
+            "javascript:alert(1)",
+            "snippet"
+        )
+        .is_none());
+        let result = build_result(
+            "x",
+            Category::It,
+            "  A   title ",
+            " https://example.com/a ",
+            " a \n snippet ",
+        )
+        .unwrap();
+        assert_eq!(result.title, "A title");
+        assert_eq!(result.url, "https://example.com/a");
+        assert_eq!(result.snippet, "a snippet");
+        assert_eq!(result.engine, "x");
+        assert_eq!(result.category, Category::It);
+    }
+
+    #[test]
+    fn registry_from_default_config_builds_five_engines() {
+        let registry = EngineRegistry::from_config(&Config::default()).unwrap();
+        assert_eq!(
+            registry.names(),
+            [
+                "wikipedia",
+                "duckduckgo",
+                "mojeek",
+                "hackernews",
+                "stackoverflow"
+            ]
+        );
+        assert_eq!(registry.engines().len(), 5);
+
+        let bangs: Vec<&str> = registry
+            .engines()
+            .iter()
+            .map(|engine| engine.bang())
+            .collect();
+        assert_eq!(bangs, ["w", "ddg", "mjk", "hn", "so"]);
+
+        assert_eq!(registry.find_by_bang("W").unwrap().name(), "wikipedia");
+        assert_eq!(registry.find_by_bang("ddg").unwrap().name(), "duckduckgo");
+        assert_eq!(registry.find_by_bang("mjk").unwrap().name(), "mojeek");
+        assert_eq!(registry.find_by_bang("hn").unwrap().name(), "hackernews");
+        assert_eq!(registry.find_by_bang("so").unwrap().name(), "stackoverflow");
+        assert!(registry.find_by_bang("nope").is_none());
+        assert_eq!(registry.find_by_name("Mojeek").unwrap().bang(), "mjk");
+    }
+
+    #[test]
+    fn registry_deduplicates_configured_engines() {
+        let config = Config {
+            engines: vec!["wikipedia".into(), "wikipedia".into(), "mojeek".into()],
+            ..Config::default()
+        };
+        let registry = EngineRegistry::from_config(&config).unwrap();
+        assert_eq!(registry.names(), ["wikipedia", "mojeek"]);
+    }
+}
