@@ -4,6 +4,7 @@ mod duckduckgo;
 mod github;
 mod hackernews;
 mod mojeek;
+mod npm;
 mod reddit;
 mod stackoverflow;
 mod wikipedia;
@@ -24,6 +25,7 @@ pub use duckduckgo::{parse_duckduckgo_html, DuckDuckGoEngine};
 pub use github::{parse_github_json, GitHubEngine};
 pub use hackernews::{parse_hackernews_json, HackerNewsEngine};
 pub use mojeek::{parse_mojeek_html, MojeekEngine};
+pub use npm::{parse_npm_json, NpmEngine};
 pub use reddit::{parse_reddit_json, RedditEngine};
 pub use stackoverflow::{parse_stackoverflow_json, StackOverflowEngine};
 pub use wikipedia::{parse_wikipedia_json, WikipediaEngine};
@@ -87,6 +89,7 @@ impl EngineRegistry {
                 "stackoverflow" => Arc::new(StackOverflowEngine::new(client.clone())),
                 "reddit" => Arc::new(RedditEngine::new(client.clone())),
                 "github" => Arc::new(GitHubEngine::new(client.clone())),
+                "npm" => Arc::new(NpmEngine::new(client.clone())),
                 other => bail!("unknown engine '{other}'"),
             };
             engines.push(engine);
@@ -318,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_from_default_config_builds_seven_engines() {
+    fn registry_from_default_config_builds_eight_engines() {
         let registry = EngineRegistry::from_config(&Config::default()).unwrap();
         assert_eq!(
             registry.names(),
@@ -329,17 +332,18 @@ mod tests {
                 "hackernews",
                 "stackoverflow",
                 "reddit",
-                "github"
+                "github",
+                "npm"
             ]
         );
-        assert_eq!(registry.engines().len(), 7);
+        assert_eq!(registry.engines().len(), 8);
 
         let bangs: Vec<&str> = registry
             .engines()
             .iter()
             .map(|engine| engine.bang())
             .collect();
-        assert_eq!(bangs, ["w", "ddg", "mjk", "hn", "so", "r", "gh"]);
+        assert_eq!(bangs, ["w", "ddg", "mjk", "hn", "so", "r", "gh", "npm"]);
 
         assert_eq!(registry.find_by_bang("W").unwrap().name(), "wikipedia");
         assert_eq!(registry.find_by_bang("ddg").unwrap().name(), "duckduckgo");
@@ -348,6 +352,7 @@ mod tests {
         assert_eq!(registry.find_by_bang("so").unwrap().name(), "stackoverflow");
         assert_eq!(registry.find_by_bang("r").unwrap().name(), "reddit");
         assert_eq!(registry.find_by_bang("gh").unwrap().name(), "github");
+        assert_eq!(registry.find_by_bang("npm").unwrap().name(), "npm");
         assert_eq!(
             registry.find_by_bang("R").unwrap().category(),
             Category::News
@@ -356,10 +361,15 @@ mod tests {
             registry.find_by_bang("GH").unwrap().category(),
             Category::It
         );
+        assert_eq!(
+            registry.find_by_bang("NPM").unwrap().category(),
+            Category::It
+        );
         assert!(registry.find_by_bang("nope").is_none());
         assert_eq!(registry.find_by_name("Mojeek").unwrap().bang(), "mjk");
         assert_eq!(registry.find_by_name("Reddit").unwrap().bang(), "r");
         assert_eq!(registry.find_by_name("GitHub").unwrap().bang(), "gh");
+        assert_eq!(registry.find_by_name("npm").unwrap().bang(), "npm");
     }
 
     #[test]

@@ -151,6 +151,37 @@ async fn health_reports_ok_and_enabled_engines() {
     assert_eq!(json, json!({"status": "ok", "engines": ["alpha", "beta"]}));
 }
 
+#[tokio::test]
+async fn default_config_exposes_all_eight_engines_through_health_and_ui() {
+    let app = build_router(AppState::from_config(Config::default()).unwrap());
+
+    let (status, _, body) = send(&app, "/health").await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        json,
+        json!({
+            "status": "ok",
+            "engines": [
+                "wikipedia",
+                "duckduckgo",
+                "mojeek",
+                "hackernews",
+                "stackoverflow",
+                "reddit",
+                "github",
+                "npm"
+            ]
+        })
+    );
+
+    let (status, _, html) = send(&app, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    for needle in ["!r", "reddit", "!gh", "github", "!npm", "npm"] {
+        assert!(html.contains(needle), "missing '{needle}' in home page");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // JSON search, aliases, CORS
 // ---------------------------------------------------------------------------
@@ -504,6 +535,84 @@ async fn unknown_bang_searches_all_engines_with_warning() {
     assert!(html.contains("Alpha result"));
     assert!(html.contains("Beta result"));
     assert!(html.contains("Unknown bang &#39;!nope&#39;") || html.contains("Unknown bang '!nope'"));
+}
+
+#[tokio::test]
+async fn new_json_engine_bangs_and_categories_work_through_api() {
+    let reddit = FakeEngine::new("reddit", "r", Category::News)
+        .results(vec![item(
+            "reddit",
+            "Reddit rust hit",
+            "https://www.reddit.com/r/rust/comments/abc/rust/",
+            "r/rust",
+            Category::News,
+        )])
+        .expecting("rust");
+    let github = FakeEngine::new("github", "gh", Category::It)
+        .results(vec![item(
+            "github",
+            "rust-lang/rust",
+            "https://github.com/rust-lang/rust",
+            "Rust repository · 100 stars",
+            Category::It,
+        )])
+        .expecting("rust");
+    let npm = FakeEngine::new("npm", "npm", Category::It)
+        .results(vec![item(
+            "npm",
+            "rust-wasm",
+            "https://www.npmjs.com/package/rust-wasm",
+            "WASM bindings · v1.0.0",
+            Category::It,
+        )])
+        .expecting("rust");
+    let app = app_with(
+        Config::default(),
+        vec![engine(reddit), engine(github), engine(npm)],
+    );
+
+    for (uri, expected_title, engine_name) in [
+        ("/api/search?q=!r+rust", "Reddit rust hit", "reddit"),
+        ("/api/search?q=!gh+rust", "rust-lang/rust", "github"),
+        ("/api/search?q=!npm+rust", "rust-wasm", "npm"),
+    ] {
+        let (status, _, body) = send(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "uri: {uri}");
+        let json: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["query"], "rust", "uri: {uri}");
+        assert_eq!(json["warnings"], json!([]), "uri: {uri}");
+        let results = json["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1, "uri: {uri}");
+        assert_eq!(results[0]["title"], expected_title, "uri: {uri}");
+        assert_eq!(results[0]["engines"], json!([engine_name]), "uri: {uri}");
+    }
+
+    let (status, _, body) = send(&app, "/api/search?q=rust&category=news").await;
+    assert_eq!(status, StatusCode::OK);
+    let news: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(news["results"].as_array().unwrap().len(), 1);
+    assert_eq!(news["results"][0]["engines"], json!(["reddit"]));
+
+    let (status, _, body) = send(&app, "/api/search?q=rust&category=it").await;
+    assert_eq!(status, StatusCode::OK);
+    let it: Value = serde_json::from_str(&body).unwrap();
+    let it_results = it["results"].as_array().unwrap();
+    assert_eq!(it_results.len(), 2);
+    assert!(it_results
+        .iter()
+        .any(|result| result["engines"] == json!(["github"])));
+    assert!(it_results
+        .iter()
+        .any(|result| result["engines"] == json!(["npm"])));
+
+    let (status, _, body) = send(&app, "/api/search?q=!r+rust&category=it").await;
+    assert_eq!(status, StatusCode::OK);
+    let excluded: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(excluded["results"], json!([]));
+    assert_eq!(
+        excluded["warnings"],
+        json!(["No enabled engine matches category 'it' for this search"])
+    );
 }
 
 // ---------------------------------------------------------------------------

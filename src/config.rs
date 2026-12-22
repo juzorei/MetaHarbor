@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// Engines implemented by this build. Order matches the default config.
-pub const BUILTIN_ENGINES: [&str; 7] = [
+pub const BUILTIN_ENGINES: [&str; 8] = [
     "wikipedia",
     "duckduckgo",
     "mojeek",
@@ -17,6 +17,7 @@ pub const BUILTIN_ENGINES: [&str; 7] = [
     "stackoverflow",
     "reddit",
     "github",
+    "npm",
 ];
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
@@ -239,6 +240,13 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_json_api_engines_in_config() {
+        let config =
+            Config::from_toml_str("engines = [\"reddit\", \"github\", \"npm\"]\n").unwrap();
+        assert_eq!(config.engines, ["reddit", "github", "npm"]);
+    }
 
     #[test]
     fn defaults_match_documented_values() {
