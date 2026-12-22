@@ -628,6 +628,75 @@ async fn new_json_engine_bangs_and_categories_work_through_api() {
     );
 }
 
+#[tokio::test]
+async fn arxiv_and_lobsters_bangs_and_categories_work_through_api() {
+    let arxiv = FakeEngine::new("arxiv", "arxiv", Category::It)
+        .results(vec![item(
+            "arxiv",
+            "Attention Is All You Need",
+            "https://arxiv.org/abs/1706.03762",
+            "Transformer paper.",
+            Category::It,
+        )])
+        .expecting("rust");
+    let lobsters = FakeEngine::new("lobsters", "lobsters", Category::News)
+        .results(vec![item(
+            "lobsters",
+            "Rust & Linux kernel support",
+            "https://lore.kernel.org/lkml/rust-kernel/",
+            "linux, rust · 49 points · 13 comments",
+            Category::News,
+        )])
+        .expecting("rust");
+    let app = app_with(Config::default(), vec![engine(arxiv), engine(lobsters)]);
+
+    for (uri, expected_title, engine_name) in [
+        (
+            "/api/search?q=!arxiv+rust",
+            "Attention Is All You Need",
+            "arxiv",
+        ),
+        (
+            "/api/search?q=!lobsters+rust",
+            "Rust & Linux kernel support",
+            "lobsters",
+        ),
+    ] {
+        let (status, _, body) = send(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "uri: {uri}");
+        let json: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["query"], "rust", "uri: {uri}");
+        assert_eq!(json["warnings"], json!([]), "uri: {uri}");
+        let results = json["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1, "uri: {uri}");
+        assert_eq!(results[0]["title"], expected_title, "uri: {uri}");
+        assert_eq!(results[0]["engines"], json!([engine_name]), "uri: {uri}");
+    }
+
+    let (status, _, body) = send(&app, "/api/search?q=rust&category=it").await;
+    assert_eq!(status, StatusCode::OK);
+    let it: Value = serde_json::from_str(&body).unwrap();
+    let it_results = it["results"].as_array().unwrap();
+    assert_eq!(it_results.len(), 1);
+    assert_eq!(it_results[0]["engines"], json!(["arxiv"]));
+
+    let (status, _, body) = send(&app, "/api/search?q=rust&category=news").await;
+    assert_eq!(status, StatusCode::OK);
+    let news: Value = serde_json::from_str(&body).unwrap();
+    let news_results = news["results"].as_array().unwrap();
+    assert_eq!(news_results.len(), 1);
+    assert_eq!(news_results[0]["engines"], json!(["lobsters"]));
+
+    let (status, _, body) = send(&app, "/api/search?q=!lobsters+rust&category=it").await;
+    assert_eq!(status, StatusCode::OK);
+    let excluded: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(excluded["results"], json!([]));
+    assert_eq!(
+        excluded["warnings"],
+        json!(["No enabled engine matches category 'it' for this search"])
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Categories
 // ---------------------------------------------------------------------------

@@ -251,6 +251,12 @@ mod tests {
     }
 
     #[test]
+    fn accepts_arxiv_and_lobsters_in_config() {
+        let config = Config::from_toml_str("engines = [\"arxiv\", \"lobsters\"]\n").unwrap();
+        assert_eq!(config.engines, ["arxiv", "lobsters"]);
+    }
+
+    #[test]
     fn defaults_match_documented_values() {
         let config = Config::default();
         assert_eq!(config.listen, "127.0.0.1:8080");

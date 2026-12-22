@@ -410,4 +410,39 @@ mod tests {
         let registry = EngineRegistry::from_config(&config).unwrap();
         assert_eq!(registry.names(), ["wikipedia", "mojeek"]);
     }
+
+    #[tokio::test]
+    async fn send_request_turns_http_error_statuses_into_errors() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for status in ["503 Service Unavailable", "429 Too Many Requests"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        let client = Client::builder()
+            .user_agent("MetaHarborTest/1.0")
+            .no_proxy()
+            .build()
+            .unwrap();
+        let opts = EngineOptions::new(Duration::from_secs(5), 10);
+        let url = format!("http://{addr}/");
+        for expected in ["503", "429"] {
+            let error = send_request(client.get(&url), &opts).await.unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "unexpected error: {error}"
+            );
+        }
+        server.join().unwrap();
+    }
 }
