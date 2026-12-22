@@ -4,6 +4,7 @@ mod arxiv;
 mod duckduckgo;
 mod github;
 mod hackernews;
+mod lobsters;
 mod mojeek;
 mod npm;
 mod reddit;
@@ -26,6 +27,7 @@ pub use arxiv::{arxiv_api_url, parse_arxiv_xml, ArxivEngine};
 pub use duckduckgo::{parse_duckduckgo_html, DuckDuckGoEngine};
 pub use github::{parse_github_json, GitHubEngine};
 pub use hackernews::{parse_hackernews_json, HackerNewsEngine};
+pub use lobsters::{parse_lobsters_html, LobstersEngine};
 pub use mojeek::{parse_mojeek_html, MojeekEngine};
 pub use npm::{parse_npm_json, NpmEngine};
 pub use reddit::{parse_reddit_json, RedditEngine};
@@ -93,6 +95,7 @@ impl EngineRegistry {
                 "github" => Arc::new(GitHubEngine::new(client.clone())),
                 "npm" => Arc::new(NpmEngine::new(client.clone())),
                 "arxiv" => Arc::new(ArxivEngine::new(client.clone())),
+                "lobsters" => Arc::new(LobstersEngine::new(client.clone())),
                 other => bail!("unknown engine '{other}'"),
             };
             engines.push(engine);
@@ -324,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_from_default_config_builds_nine_engines() {
+    fn registry_from_default_config_builds_ten_engines() {
         let registry = EngineRegistry::from_config(&Config::default()).unwrap();
         assert_eq!(
             registry.names(),
@@ -337,10 +340,11 @@ mod tests {
                 "reddit",
                 "github",
                 "npm",
-                "arxiv"
+                "arxiv",
+                "lobsters"
             ]
         );
-        assert_eq!(registry.engines().len(), 9);
+        assert_eq!(registry.engines().len(), 10);
 
         let bangs: Vec<&str> = registry
             .engines()
@@ -349,7 +353,7 @@ mod tests {
             .collect();
         assert_eq!(
             bangs,
-            ["w", "ddg", "mjk", "hn", "so", "r", "gh", "npm", "arxiv"]
+            ["w", "ddg", "mjk", "hn", "so", "r", "gh", "npm", "arxiv", "lobsters"]
         );
 
         assert_eq!(registry.find_by_bang("W").unwrap().name(), "wikipedia");
@@ -361,6 +365,10 @@ mod tests {
         assert_eq!(registry.find_by_bang("gh").unwrap().name(), "github");
         assert_eq!(registry.find_by_bang("npm").unwrap().name(), "npm");
         assert_eq!(registry.find_by_bang("arxiv").unwrap().name(), "arxiv");
+        assert_eq!(
+            registry.find_by_bang("LOBSTERS").unwrap().name(),
+            "lobsters"
+        );
         assert_eq!(
             registry.find_by_bang("R").unwrap().category(),
             Category::News
@@ -377,12 +385,20 @@ mod tests {
             registry.find_by_bang("ARXIV").unwrap().category(),
             Category::It
         );
+        assert_eq!(
+            registry.find_by_bang("Lobsters").unwrap().category(),
+            Category::News
+        );
         assert!(registry.find_by_bang("nope").is_none());
         assert_eq!(registry.find_by_name("Mojeek").unwrap().bang(), "mjk");
         assert_eq!(registry.find_by_name("Reddit").unwrap().bang(), "r");
         assert_eq!(registry.find_by_name("GitHub").unwrap().bang(), "gh");
         assert_eq!(registry.find_by_name("npm").unwrap().bang(), "npm");
         assert_eq!(registry.find_by_name("arXiv").unwrap().bang(), "arxiv");
+        assert_eq!(
+            registry.find_by_name("Lobsters").unwrap().bang(),
+            "lobsters"
+        );
     }
 
     #[test]
