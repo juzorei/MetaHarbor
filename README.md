@@ -25,6 +25,8 @@ Private, self-hosted metasearch in one Rust binary. It queries several search en
 | Reddit | `!r` | news |
 | GitHub repositories | `!gh` | it |
 | npm registry | `!npm` | it |
+| arXiv | `!arxiv` | it |
+| Lobsters | `!lobsters` | news |
 
 ## Quick start
 
@@ -81,9 +83,9 @@ JSON response:
 
 ## Limitations
 
-- Eight built-in engines; no image proxy, limiter, answerers or plugin system.
+- Ten built-in engines; no image proxy, limiter, answerers or plugin system.
 - Scraping-based engines may break or require CAPTCHA; enable/disable engines in config.
-- Reddit, GitHub and npm use public JSON APIs without authentication. GitHub allows 10 unauthenticated search requests per minute, and Reddit may return HTTP 403 or 429; rate limits and HTTP errors are reported as per-engine warnings instead of failing the whole search.
+- Reddit, GitHub, npm and arXiv use public APIs without authentication. Lobsters has no JSON search endpoint (`/search.json` answers HTTP 404), so its engine parses the public HTML search page. GitHub allows 10 unauthenticated search requests per minute; Reddit may return HTTP 403 or 429 and arXiv may return HTTP 429 or 503 when rate-limited or overloaded; rate limits and HTTP errors are reported as per-engine warnings instead of failing the whole search.
 
 ## Development
 

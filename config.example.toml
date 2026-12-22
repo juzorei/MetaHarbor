@@ -14,7 +14,7 @@ max_results = 20
 user_agent = "MetaHarbor/1.0.0 (self-hosted metasearch)"
 
 # Enabled engines: wikipedia, duckduckgo, mojeek, hackernews, stackoverflow,
-# reddit, github, npm.
+# reddit, github, npm, arxiv, lobsters.
 engines = [
     "wikipedia",
     "duckduckgo",
@@ -24,6 +24,8 @@ engines = [
     "reddit",
     "github",
     "npm",
+    "arxiv",
+    "lobsters",
 ]
 
 # Optional HTTP(S) proxy for upstream requests.
