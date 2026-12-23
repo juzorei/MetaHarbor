@@ -28,12 +28,21 @@ Private, self-hosted metasearch in one Rust binary. It queries several search en
 | arXiv | `!arxiv` | it |
 | Lobsters | `!lobsters` | news |
 
-## Quick start
+## Installation
+
+Prebuilt archives are attached to [GitHub Releases](https://github.com/juzorei/MetaHarbor/releases) for Linux (`x86_64-unknown-linux-gnu`, `.tar.gz`) and Windows (`x86_64-pc-windows-msvc`, `.zip`), together with a `metaharbor-vX.Y.Z-SHA256SUMS.txt` checksum file. Extract the archive and place `metaharbor` (or `metaharbor.exe`) on your `PATH`.
+
+To build from source with a stable Rust toolchain:
 
 ```bash
 git clone https://github.com/juzorei/MetaHarbor.git
 cd MetaHarbor
-cargo build --release
+cargo build --release --locked
+```
+
+## Quick start
+
+```bash
 
 cp config.example.toml config.toml
 ./target/release/metaharbor serve --config config.toml
