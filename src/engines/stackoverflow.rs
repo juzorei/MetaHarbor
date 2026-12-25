@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::engines::{build_result, html_to_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, html_to_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{Category, SearchResult};
 
 const ENGINE_NAME: &str = "stackoverflow";
@@ -59,7 +61,7 @@ impl SearchEngine for StackOverflowEngine {
     async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>> {
         // The StackExchange API allows at most 100 items per page.
         let page_size = opts.max_results.clamp(1, 100).to_string();
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(API_URL)
                 .query(&[
@@ -78,14 +80,7 @@ impl SearchEngine for StackOverflowEngine {
         )
         .await?;
 
-        // The API answers with gzip; reqwest's `gzip` feature transparently
-        // decodes it before `text()` is called.
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_stackoverflow_json(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_stackoverflow_json).await
     }
 }
 

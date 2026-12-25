@@ -6,7 +6,9 @@ use reqwest::Client;
 use roxmltree::{Document, Node};
 use url::Url;
 
-use crate::engines::{build_result, normalize_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, normalize_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{Category, SearchResult};
 
 const ENGINE_NAME: &str = "arxiv";
@@ -47,7 +49,7 @@ impl SearchEngine for ArxivEngine {
         // periods. `send_request` turns every non-2xx status into an engine
         // error, which the orchestrator reports as a warning instead of
         // failing the whole search.
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(url)
                 .header(reqwest::header::ACCEPT, ATOM_ACCEPT),
@@ -55,12 +57,7 @@ impl SearchEngine for ArxivEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_arxiv_xml(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_arxiv_xml).await
     }
 }
 

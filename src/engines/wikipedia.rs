@@ -6,7 +6,9 @@ use reqwest::Client;
 use serde::Deserialize;
 use url::Url;
 
-use crate::engines::{build_result, html_to_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, html_to_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{Category, SearchResult};
 
 const ENGINE_NAME: &str = "wikipedia";
@@ -70,7 +72,7 @@ impl SearchEngine for WikipediaEngine {
     async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>> {
         // Anonymous MediaWiki search allows at most 50 hits per request.
         let limit = opts.max_results.clamp(1, 50).to_string();
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(API_URL)
                 .query(&[
@@ -86,12 +88,7 @@ impl SearchEngine for WikipediaEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_wikipedia_json(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_wikipedia_json).await
     }
 }
 

@@ -1,12 +1,13 @@
 //! Lobsters engine backed by the public HTML search page.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::Client;
 use scraper::{ElementRef, Html, Selector};
 
 use crate::engines::{
-    build_result, html_to_text, normalize_text, send_request, EngineOptions, SearchEngine,
+    build_result, html_to_text, normalize_text, parse_response, send_request, EngineOptions,
+    SearchEngine,
 };
 use crate::models::{is_http_url, Category, SearchResult};
 
@@ -45,7 +46,7 @@ impl SearchEngine for LobstersEngine {
         // 404 and the JSON feeds (`/hottest.json`, `/newest.json`, ...) are
         // not searches. The public `/search` page is HTML, so it is parsed
         // here. All query parameters are URL-encoded by `reqwest`.
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(SEARCH_URL)
                 .query(&[
@@ -59,12 +60,7 @@ impl SearchEngine for LobstersEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_lobsters_html(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_lobsters_html).await
     }
 }
 

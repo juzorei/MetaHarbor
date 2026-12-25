@@ -981,6 +981,7 @@ dependencies = [
  "clap",
  "futures",
  "maud",
+ "percent-encoding",
  "reqwest",
  "roxmltree",
  "scraper",

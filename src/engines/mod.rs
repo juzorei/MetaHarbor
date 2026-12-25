@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use reqwest::{Client, RequestBuilder, Response};
+use reqwest::{Client, RequestBuilder};
 use scraper::{ElementRef, Html, Node};
 
 use crate::config::Config;
@@ -151,13 +151,12 @@ fn build_http_client(config: &Config) -> Result<Client> {
     builder.build().context("failed to build HTTP client")
 }
 
-/// Sends a request with the engine timeout and turns non-2xx statuses into
-/// errors without exposing response bodies.
-pub(crate) async fn send_request(
-    request: RequestBuilder,
-    opts: &EngineOptions,
-) -> Result<Response> {
-    let response = request
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Read only successful responses. Count actual bytes after decompression:
+/// Content-Length may be absent or may refer to compressed data.
+pub(crate) async fn send_request(request: RequestBuilder, opts: &EngineOptions) -> Result<Vec<u8>> {
+    let mut response = request
         .timeout(opts.timeout)
         .send()
         .await
@@ -166,7 +165,43 @@ pub(crate) async fn send_request(
     if !status.is_success() {
         bail!("server returned HTTP {status}");
     }
-    Ok(response)
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
+    {
+        bail!("response exceeds size limit of {MAX_RESPONSE_BYTES} bytes");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("failed to read response body")?
+    {
+        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+            bail!("response exceeds size limit of {MAX_RESPONSE_BYTES} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+static PARSER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn parse_response(
+    body: Vec<u8>,
+    max_results: usize,
+    parse: impl FnOnce(&str) -> Result<Vec<SearchResult>> + Send + 'static,
+) -> Result<Vec<SearchResult>> {
+    // A running blocking job cannot be cancelled. Keep its permit in the job
+    // even if the engine timeout drops the future waiting for its result.
+    let permit = PARSER_SLOTS.acquire().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let results = parse(&String::from_utf8_lossy(&body))?;
+        Ok(results.into_iter().take(max_results).collect())
+    })
+    .await
+    .context("response parser task failed")?
 }
 
 /// Collapses all runs of whitespace into single spaces and trims the result.
@@ -409,6 +444,110 @@ mod tests {
         };
         let registry = EngineRegistry::from_config(&config).unwrap();
         assert_eq!(registry.names(), ["wikipedia", "mojeek"]);
+    }
+
+    #[tokio::test]
+    async fn slow_parser_cannot_hold_up_another_engines_results() {
+        use crate::{models::CategoryFilter, search::execute_search};
+        struct FixtureEngine(&'static str);
+        #[async_trait]
+        impl SearchEngine for FixtureEngine {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn bang(&self) -> &'static str {
+                self.0
+            }
+            fn category(&self) -> Category {
+                Category::General
+            }
+            async fn search(&self, _: &str, opts: &EngineOptions) -> Result<Vec<SearchResult>> {
+                let slow = self.0 == "slow";
+                let body = br#"<a class="title" href="https://example.org/a">Page</a>"#;
+                parse_response(body.to_vec(), opts.max_results, move |html| {
+                    if slow {
+                        std::thread::sleep(Duration::from_millis(700));
+                    }
+                    parse_mojeek_html(html)
+                })
+                .await
+            }
+        }
+        let engines: Vec<Arc<dyn SearchEngine>> = vec![
+            Arc::new(FixtureEngine("slow")),
+            Arc::new(FixtureEngine("fast")),
+        ];
+        let opts = EngineOptions::new(Duration::from_millis(200), 10);
+        let start = std::time::Instant::now();
+        let outcome = execute_search("fixture", CategoryFilter::All, &engines, &opts).await;
+        assert!(
+            start.elapsed() < Duration::from_millis(550),
+            "slow parser blocked the response"
+        );
+        assert_eq!(outcome.response.warnings, ["slow: timed out after 200 ms"]);
+        assert_eq!(outcome.response.results.len(), 1);
+        assert_eq!(outcome.response.results[0].engines, ["fast"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_parser_jobs_share_a_limit_across_searches() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut jobs = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let active = active.clone();
+            let peak = peak.clone();
+            jobs.spawn(parse_response(Vec::new(), 10, move |_| {
+                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(count, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(25));
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }));
+        }
+        while let Some(job) = jobs.join_next().await {
+            job.unwrap().unwrap();
+        }
+        assert!(
+            peak.load(Ordering::SeqCst) <= 4,
+            "too many concurrent parsers: {peak:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_request_rejects_oversize_content_length_and_chunked_streams() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for encoding in ["Content-Length: 4194305", "Transfer-Encoding: chunked"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\n{encoding}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                if encoding.starts_with("Transfer") {
+                    let chunk = format!("10000\r\n{}\r\n", "x".repeat(65536));
+                    // No terminating chunk: enforce the limit before EOF.
+                    for _ in 0..65 {
+                        if stream.write_all(chunk.as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let opts = EngineOptions::new(Duration::from_secs(5), 10);
+        for _ in 0..2 {
+            let error = send_request(client.get(&url), &opts).await.unwrap_err();
+            assert!(error.to_string().contains("size limit"), "{error:#}");
+        }
+        server.join().unwrap();
     }
 
     #[tokio::test]

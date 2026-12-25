@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::engines::{build_result, normalize_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, normalize_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{is_http_url, Category, SearchResult};
 
 const ENGINE_NAME: &str = "npm";
@@ -71,7 +73,7 @@ impl SearchEngine for NpmEngine {
     async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>> {
         // The npm search endpoint accepts at most 250 results per request.
         let size = opts.max_results.clamp(1, 250).to_string();
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(API_URL)
                 .query(&[("text", query), ("size", size.as_str())])
@@ -80,12 +82,7 @@ impl SearchEngine for NpmEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_npm_json(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_npm_json).await
     }
 }
 

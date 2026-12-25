@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::engines::{build_result, normalize_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, normalize_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{Category, SearchResult};
 
 const ENGINE_NAME: &str = "github";
@@ -63,7 +65,7 @@ impl SearchEngine for GitHubEngine {
         // The shared HTTP client sends the configured User-Agent. Without a
         // token GitHub allows 10 searches per minute and answers HTTP 403/429
         // once the limit is reached; those become engine errors here.
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(API_URL)
                 .query(&[("q", query), ("per_page", per_page.as_str())])
@@ -72,12 +74,7 @@ impl SearchEngine for GitHubEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_github_json(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_github_json).await
     }
 }
 

@@ -168,13 +168,15 @@ pub async fn execute_search(
         .map(|engine| engine.name().to_string())
         .collect();
 
+    // Use the same start time for every engine, including time spent waiting
+    // for a parser slot. Dropping a timed-out search cancels pending I/O.
+    let deadline = tokio::time::Instant::now() + opts.timeout;
     let mut pending = FuturesUnordered::new();
     for engine in selected {
-        let query = search_query.clone();
-        let opts = opts.clone();
+        let query = search_query.as_str();
         pending.push(async move {
             let name = engine.name();
-            let outcome = tokio::time::timeout(opts.timeout, engine.search(&query, &opts)).await;
+            let outcome = tokio::time::timeout_at(deadline, engine.search(query, opts)).await;
             (name, outcome)
         });
     }
@@ -190,6 +192,8 @@ pub async fn execute_search(
             )),
         }
     }
+
+    drop(pending);
 
     // Sorting makes the response deterministic regardless of completion order.
     warnings.sort();
@@ -355,24 +359,26 @@ pub fn normalize_url(raw: &str) -> String {
         let _ = url.set_port(None);
     }
 
-    let mut pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(key, _)| !is_tracking_param(key))
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    if pairs.is_empty() {
-        url.set_query(None);
-    } else {
-        // Stable sort: parameter order is canonicalized, while the relative
-        // order of repeated values for the same key is preserved.
+    if let Some(query) = url.query() {
+        // Decode only the sort/filter key. Re-encoding query_pairs() would
+        // replace non-UTF-8 bytes and change flags and escaped separators.
+        let mut pairs: Vec<_> = query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter_map(|pair| {
+                let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+                let key: Vec<u8> =
+                    percent_encoding::percent_decode_str(&key.replace('+', " ")).collect();
+                (!is_tracking_param(&key)).then_some((key, pair))
+            })
+            .collect();
         pairs.sort_by(|left, right| left.0.cmp(&right.0));
-        let mut query = url.query_pairs_mut();
-        query.clear();
-        query.extend_pairs(
-            pairs
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
+        let query = pairs
+            .into_iter()
+            .map(|(_, pair)| pair)
+            .collect::<Vec<_>>()
+            .join("&");
+        url.set_query((!query.is_empty()).then_some(&query));
     }
 
     while url.path().len() > 1 && url.path().ends_with('/') {
@@ -385,9 +391,9 @@ pub fn normalize_url(raw: &str) -> String {
     url.to_string()
 }
 
-fn is_tracking_param(key: &str) -> bool {
+fn is_tracking_param(key: &[u8]) -> bool {
     let key = key.to_ascii_lowercase();
-    key.starts_with("utm_") || TRACKING_PARAMS.contains(&key.as_str())
+    key.starts_with(b"utm_") || TRACKING_PARAMS.iter().any(|param| key == param.as_bytes())
 }
 
 fn normalize_space(input: &str) -> String {
@@ -579,6 +585,25 @@ mod tests {
         );
         assert_eq!(normalize_url("not a url"), "not a url");
         assert_eq!(normalize_url("javascript:alert(1)"), "javascript:alert(1)");
+    }
+
+    #[test]
+    fn sorting_query_keys_preserves_encoded_bytes_and_duplicate_order() {
+        let a = normalize_url(
+            "https://example.com/?z=%C0&%75tm_source=x&a=x%20y&z=%C1&%61=+&flag&%FF=%26%3D#top",
+        );
+        assert_eq!(
+            a,
+            "https://example.com/?a=x%20y&%61=+&flag&z=%C0&z=%C1&%FF=%26%3D"
+        );
+        assert_ne!(
+            normalize_url("https://example.com/?q=%C0"),
+            normalize_url("https://example.com/?q=%C1")
+        );
+        assert_ne!(
+            normalize_url("https://example.com/?%C0=q"),
+            normalize_url("https://example.com/?%C1=q")
+        );
     }
 
     #[test]

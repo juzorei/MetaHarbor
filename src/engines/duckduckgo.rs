@@ -2,13 +2,15 @@
 
 use std::collections::HashSet;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use reqwest::Client;
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
-use crate::engines::{build_result, html_to_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, html_to_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{is_http_url, Category, SearchResult};
 
 const ENGINE_NAME: &str = "duckduckgo";
@@ -40,7 +42,7 @@ impl SearchEngine for DuckDuckGoEngine {
     }
 
     async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>> {
-        let response = send_request(
+        let body = send_request(
             self.client.get(ENDPOINT).query(&[("q", query)]).header(
                 reqwest::header::ACCEPT,
                 "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -49,12 +51,7 @@ impl SearchEngine for DuckDuckGoEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_duckduckgo_html(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_duckduckgo_html).await
     }
 }
 
@@ -207,7 +204,7 @@ fn is_challenge_page(html: &str, document: &Html) -> bool {
 
 /// Extracts the destination URL from a DuckDuckGo result link.
 ///
-/// Handles protocol-relative `/l/?uddg=...` redirects, absolute redirects and
+/// Handles root-relative `/l/?uddg=...`, protocol-relative and absolute redirects, and
 /// direct external links. Internal DuckDuckGo links (including ads served via
 /// `y.js`) return `None`.
 fn extract_ddg_url(href: &str) -> Option<String> {
@@ -215,24 +212,19 @@ fn extract_ddg_url(href: &str) -> Option<String> {
     if href.is_empty() {
         return None;
     }
-    let candidate = if href.starts_with("//") {
-        format!("https:{href}")
-    } else {
-        href.to_string()
-    };
-    let parsed = Url::parse(&candidate).ok()?;
-
-    for (key, value) in parsed.query_pairs() {
-        if key == "uddg" {
-            let target = value.trim();
-            return is_http_url(target).then(|| target.to_string());
-        }
+    let parsed = Url::parse(ENDPOINT).ok()?.join(href).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
     }
-
-    if matches!(parsed.scheme(), "http" | "https") && !is_duckduckgo_host(parsed.host_str()) {
+    if !is_duckduckgo_host(parsed.host_str()) {
         return Some(parsed.to_string());
     }
-    None
+    if !matches!(parsed.path(), "/l/" | "/l") {
+        return None;
+    }
+    let (_, value) = parsed.query_pairs().find(|(key, _)| key == "uddg")?;
+    let target = value.trim();
+    is_http_url(target).then(|| target.to_string())
 }
 
 fn is_duckduckgo_host(host: Option<&str>) -> bool {
@@ -333,6 +325,33 @@ mod tests {
         "#;
         let error = parse_duckduckgo_html(html).unwrap_err();
         assert!(error.to_string().contains("bot challenge"));
+    }
+
+    #[test]
+    fn unwraps_root_relative_redirects_only_on_duckduckgo() {
+        let html = r#"<a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fq%3D%25C0&amp;rut=x">A</a>"#;
+        let results = parse_duckduckgo_html(html).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://example.org/a?q=%C0");
+        assert_eq!(
+            extract_ddg_url("https://duckduckgo.com/y.js?uddg=https%3A%2F%2Fad.example"),
+            None
+        );
+        assert_eq!(
+            extract_ddg_url("/settings?uddg=https%3A%2F%2Fad.example"),
+            None
+        );
+        assert_eq!(extract_ddg_url("/l/?uddg=javascript%3Aalert(1)"), None);
+    }
+
+    #[test]
+    fn keeps_external_urls_with_an_uddg_parameter() {
+        for url in [
+            "https://other.example/l/?uddg=https%3A%2F%2Fexample.org",
+            "https://duckduckgo.com.example/?uddg=local",
+        ] {
+            assert_eq!(extract_ddg_url(url).as_deref(), Some(url));
+        }
     }
 
     #[test]

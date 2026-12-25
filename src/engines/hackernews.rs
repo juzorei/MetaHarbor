@@ -7,7 +7,8 @@ use reqwest::Client;
 use serde::Deserialize;
 
 use crate::engines::{
-    build_result, html_to_text, normalize_text, send_request, EngineOptions, SearchEngine,
+    build_result, html_to_text, normalize_text, parse_response, send_request, EngineOptions,
+    SearchEngine,
 };
 use crate::models::{is_http_url, Category, SearchResult};
 
@@ -73,7 +74,7 @@ impl SearchEngine for HackerNewsEngine {
 
     async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>> {
         let limit = opts.max_results.clamp(1, 1_000).to_string();
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(API_URL)
                 .query(&[
@@ -86,12 +87,7 @@ impl SearchEngine for HackerNewsEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_hackernews_json(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_hackernews_json).await
     }
 }
 

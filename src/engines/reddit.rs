@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::engines::{build_result, normalize_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, normalize_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{is_http_url, Category, SearchResult};
 
 const ENGINE_NAME: &str = "reddit";
@@ -76,7 +78,7 @@ impl SearchEngine for RedditEngine {
         let limit = opts.max_results.clamp(1, 100).to_string();
         // The shared HTTP client always sends the configured User-Agent, which
         // Reddit requires; requests without one are rejected with HTTP 403/429.
-        let response = send_request(
+        let body = send_request(
             self.client
                 .get(API_URL)
                 .query(&[
@@ -89,12 +91,7 @@ impl SearchEngine for RedditEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_reddit_json(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_reddit_json).await
     }
 }
 

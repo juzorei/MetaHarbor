@@ -2,13 +2,15 @@
 
 use std::collections::HashSet;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use reqwest::Client;
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
-use crate::engines::{build_result, html_to_text, send_request, EngineOptions, SearchEngine};
+use crate::engines::{
+    build_result, html_to_text, parse_response, send_request, EngineOptions, SearchEngine,
+};
 use crate::models::{Category, SearchResult};
 
 const ENGINE_NAME: &str = "mojeek";
@@ -55,7 +57,7 @@ impl SearchEngine for MojeekEngine {
     }
 
     async fn search(&self, query: &str, opts: &EngineOptions) -> anyhow::Result<Vec<SearchResult>> {
-        let response = send_request(
+        let body = send_request(
             self.client.get(ENDPOINT).query(&[("q", query)]).header(
                 reqwest::header::ACCEPT,
                 "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -64,12 +66,7 @@ impl SearchEngine for MojeekEngine {
         )
         .await?;
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body")?;
-        let results = parse_mojeek_html(&body)?;
-        Ok(results.into_iter().take(opts.max_results).collect())
+        parse_response(body, opts.max_results, parse_mojeek_html).await
     }
 }
 
@@ -93,14 +90,15 @@ pub fn parse_mojeek_html(html: &str) -> Result<Vec<SearchResult>> {
             if is_ad_block(block) {
                 continue;
             }
-            let Some(anchor) = block.select(&title_selector).next() else {
-                continue;
-            };
-            let Some(result) = parse_block(anchor, Some(block), &snippet_selector) else {
-                continue;
-            };
-            if seen_urls.insert(result.url.clone()) {
-                results.push(result);
+            for anchor in block.select(&title_selector) {
+                let Some(result) =
+                    parse_block(anchor, Some(block), &title_selector, &snippet_selector)
+                else {
+                    continue;
+                };
+                if seen_urls.insert(result.url.clone()) {
+                    results.push(result);
+                }
             }
         }
         if !results.is_empty() {
@@ -111,26 +109,15 @@ pub fn parse_mojeek_html(html: &str) -> Result<Vec<SearchResult>> {
     // Fallback for layouts where result blocks are not recognised but title
     // anchors still carry the `title` class.
     let title_anchor_selector = css("a.title");
-    let anchors: Vec<ElementRef<'_>> = document.select(&title_anchor_selector).collect();
-    let snippets: Vec<String> = document
-        .select(&snippet_selector)
-        .map(|element| html_to_text(&element.inner_html()))
-        .collect();
-    for (index, anchor) in anchors.into_iter().enumerate() {
-        let container = nearest_container(anchor);
-        let snippet = container
-            .and_then(|element| element.select(&snippet_selector).next())
-            .map(|element| html_to_text(&element.inner_html()))
-            .or_else(|| snippets.get(index).cloned())
-            .unwrap_or_default();
-        let Some(href) = anchor.value().attr("href") else {
-            continue;
-        };
-        let Some(url) = resolve_mojeek_url(href) else {
-            continue;
-        };
-        let title = html_to_text(&anchor.inner_html());
-        if let Some(result) = build_result(ENGINE_NAME, Category::General, &title, &url, &snippet) {
+    // Never pair anchors and snippets by global index: an ad or a result
+    // without a snippet would shift every subsequent association.
+    for anchor in document.select(&title_anchor_selector) {
+        if let Some(result) = parse_block(
+            anchor,
+            nearest_container(anchor),
+            &title_selector,
+            &snippet_selector,
+        ) {
             if seen_urls.insert(result.url.clone()) {
                 results.push(result);
             }
@@ -175,27 +162,72 @@ fn css(selector: &str) -> Selector {
 fn parse_block(
     anchor: ElementRef<'_>,
     container: Option<ElementRef<'_>>,
+    title_selector: &Selector,
     snippet_selector: &Selector,
 ) -> Option<SearchResult> {
+    if is_inside_ad(anchor) {
+        return None;
+    }
     let href = anchor.value().attr("href")?;
     let url = resolve_mojeek_url(href)?;
     let title = html_to_text(&anchor.inner_html());
     let snippet = container
-        .and_then(|element| element.select(snippet_selector).next())
+        .and_then(|scope| snippet_after(anchor, scope, title_selector, snippet_selector))
         .map(|element| html_to_text(&element.inner_html()))
         .unwrap_or_default();
     build_result(ENGINE_NAME, Category::General, &title, &url, &snippet)
 }
 
-fn nearest_container(anchor: ElementRef<'_>) -> Option<ElementRef<'_>> {
-    anchor
-        .ancestors()
+fn snippet_after<'a>(
+    anchor: ElementRef<'a>,
+    scope: ElementRef<'a>,
+    titles: &Selector,
+    snippets: &Selector,
+) -> Option<ElementRef<'a>> {
+    // Walk following sibling subtrees in document order, climbing out of
+    // heading wrappers but never past this result's container or the next title.
+    std::iter::once(*anchor)
+        .chain(anchor.ancestors())
+        .take_while(|node| node.id() != scope.id())
+        .flat_map(|node| node.next_siblings())
+        .flat_map(|node| node.descendants())
         .filter_map(ElementRef::wrap)
-        .find(|element| {
-            matches!(element.value().name(), "li" | "article")
-                || has_class(*element, "result")
-                || has_class(*element, "r")
+        .take_while(|element| !titles.matches(element) || is_inside_ad(*element))
+        .find(|candidate| {
+            snippets.matches(candidate)
+                && !is_inside_ad(*candidate)
+                && !candidate
+                    .descendants()
+                    .filter_map(ElementRef::wrap)
+                    .any(|child| is_ad_block(child) || titles.matches(&child))
         })
+}
+
+fn is_inside_ad(element: ElementRef<'_>) -> bool {
+    is_ad_block(element)
+        || element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .any(is_ad_block)
+}
+
+fn nearest_container(anchor: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    // A heading can be wrapped in its own div, with the snippet alongside it.
+    // Prefer a result boundary; snippet_after still stops at the next title.
+    let mut fallback = None;
+    for element in anchor.ancestors().filter_map(ElementRef::wrap) {
+        if matches!(element.value().name(), "li" | "article" | "section")
+            || ["result", "web-result", "r"]
+                .iter()
+                .any(|name| has_class(element, name))
+        {
+            return Some(element);
+        }
+        if element.value().name() == "div" {
+            fallback = Some(element);
+        }
+    }
+    fallback
 }
 
 fn has_class(element: ElementRef<'_>, class: &str) -> bool {
@@ -328,6 +360,73 @@ mod tests {
         assert_eq!(results[0].title, "Example page");
         assert_eq!(results[0].url, "https://example.net/page");
         assert_eq!(results[0].snippet, "Snippet for the page.");
+    }
+
+    #[test]
+    fn fallback_climbs_out_of_title_wrappers_but_not_into_neighboring_results() {
+        let html = r#"
+          <section>
+            <div class="web-result"><div><a class="title" href="https://example.org/a">A</a></div>
+              <div class="desc">First</div></div>
+            <div class="web-result"><div><a class="title" href="https://example.org/b">B</a></div></div>
+            <p>Unrelated footer</p>
+          </section>"#;
+        let results = parse_mojeek_html(html).unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].snippet, "First");
+        assert!(results[1].snippet.is_empty());
+    }
+
+    #[test]
+    fn fallback_excludes_ad_anchors_and_their_snippets() {
+        let ad = r#"<ul class="results-standard"><li class="ad"><h2><a class="title" href="https://ad.example/">Paid</a></h2><p class="s">Buy now</p></li></ul>"#;
+        assert!(parse_mojeek_html(ad).unwrap().is_empty());
+        let html = r#"
+          <section class="sponsored"><div><a class="title" href="https://ad.example/">Paid</a></div><p class="s">Buy now</p></section>
+          <div class="web-result"><h2><a class="title" href="https://example.org/a">A</a></h2></div>
+          <div class="web-result"><h2><a class="title" href="https://example.org/b">B</a></h2>
+             <aside class="promoted"><p class="s">Coupon</p></aside><p class="s">Actual snippet</p>
+          </div>"#;
+        let results = parse_mojeek_html(html).unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].title, "A");
+        assert_eq!(results[0].snippet, "");
+        assert_eq!(results[1].snippet, "Actual snippet");
+    }
+
+    #[test]
+    fn shared_container_pairs_each_title_with_its_own_non_ad_snippet() {
+        let html = r#"
+          <div class="web-results">
+            <h2><a class="title" href="https://example.org/a">A</a></h2>
+            <aside class="ad"><a class="title" href="https://ad.example/inline">Inline ad</a><p>Buy</p></aside>
+            <p class="s">First</p>
+            <a class="title" href="https://example.org/b">B</a>
+            <div class="sponsored"><a class="title" href="https://ad.example/">Ad</a><p>Paid</p></div>
+            <h3><a class="title" href="https://example.org/c">C</a></h3>
+            <p><span class="promoted">Coupon</span></p>
+            <div class="desc">Third <b>snippet</b></div>
+          </div>"#;
+        let results = parse_mojeek_html(html).unwrap();
+        let pairs: Vec<_> = results
+            .iter()
+            .map(|result| (result.title.as_str(), result.snippet.as_str()))
+            .collect();
+        assert_eq!(pairs, [("A", "First"), ("B", ""), ("C", "Third snippet")]);
+    }
+
+    #[test]
+    fn shared_result_block_does_not_use_a_later_title_as_a_snippet() {
+        let html = r#"
+          <div class="result">
+            <h2><a href="https://example.org/one">One</a></h2>
+            <p><a class="title" href="https://example.org/two">Two</a></p>
+            <p class="s">Second</p>
+          </div>"#;
+        let results = parse_mojeek_html(html).unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].snippet, "");
+        assert_eq!(results[1].snippet, "Second");
     }
 
     #[test]
