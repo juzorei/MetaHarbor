@@ -3,6 +3,14 @@
 All notable changes to MetaHarbor are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- Preserve the original query bytes when sorting URL parameters and removing trackers so distinct non-UTF-8 URLs no longer merge.
+- Match Mojeek snippets to their own titles even when several results share a container. Exclude ads and their snippets in both standard and fallback layouts.
+- Unwrap relative DuckDuckGo redirects without interpreting `uddg` on external links.
+- Limit each built-in engine response to 4 MiB after decompression and run at most four CPU parser jobs at once. Slow parsers no longer block the search deadline or discard timely results from other engines.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

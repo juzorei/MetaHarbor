@@ -61,6 +61,12 @@ Open <http://127.0.0.1:8080>. Configuration can also be supplied through `METAHA
 | `engines` | all | Enabled engines |
 | `proxy` | unset | Optional HTTP(S) proxy |
 
+## Response limits and timeouts
+
+Each built-in engine accepts up to 4 MiB per response. MetaHarbor checks the size while reading the decompressed body, even without a `Content-Length`. Oversized responses produce a warning rather than partial results from that engine.
+
+Up to four parsers run concurrently across all searches, separately from the async request handler. `timeout_ms` covers the request, waiting for a parser slot and parsing. A timed-out parser that already started can finish in the background and keeps its slot until it exits. Its late output is ignored; results from engines that finished in time are returned with a warning.
+
 ## HTTP interface
 
 | Method | Path | Description |
@@ -86,7 +92,9 @@ JSON response:
 
 ## Ranking and URL handling
 
-- Results are normalized: fragments, `utm_*`, click ids, default ports and trailing slashes are removed.
+- Results are normalized: fragments, `utm_*`, click ids, default ports and trailing slashes are removed. Remaining parameters are sorted by decoded key, preserving repeated-key order and the original encoded bytes (`%C0` and `%C1` stay distinct).
+- DuckDuckGo redirects are unwrapped only on DuckDuckGo's `/l/` endpoint, including relative links. External URLs retain their own `uddg` parameters.
+- Mojeek associates each title with the following snippet in its container, skipping ads. If the next result starts first, the snippet stays empty.
 - Results are deduplicated by canonical URL.
 - Score combines the number of distinct engines and their positions; ties are resolved by best position and URL.
 
